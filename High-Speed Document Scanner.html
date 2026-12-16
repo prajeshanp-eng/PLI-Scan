@@ -266,11 +266,11 @@
       </button>
 
       <!-- Right: Submit / Done Button -->
-      <div class="w-24 flex items-center justify-end">
+      <div class="w-28 flex items-center justify-end">
         <button id="btnSubmitScans" type="button" disabled
-          class="opacity-40 pointer-events-none px-4 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-lg shadow-emerald-500/30 flex items-center gap-1.5 active:scale-95 transition">
-          <span>Submit</span>
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+          class="opacity-40 pointer-events-none px-4 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm shadow-lg shadow-emerald-500/30 flex items-center gap-1.5 active:scale-95 transition whitespace-nowrap">
+          <span id="submitBtnLabel">Submit</span>
+          <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
           </svg>
         </button>
@@ -405,72 +405,151 @@
       rescanIndex: null, // null = normal append mode; integer = replacing page at index
       processingQueue: [],
       isWorkerBusy: false,
-      zoomedPageIndex: null
+      zoomedPageIndex: null,
+      audioCtx: null
     };
-
-    // DOM References
-    const viewHome = document.getElementById('viewHome');
-    const viewCamera = document.getElementById('viewCamera');
-    const viewReview = document.getElementById('viewReview');
-    const cameraVideo = document.getElementById('cameraVideo');
-    const captureCanvas = document.getElementById('captureCanvas');
-    const shutterFlash = document.getElementById('shutterFlash');
-    const pagesGrid = document.getElementById('pagesGrid');
-
+// ... existing code ... -->
     /**
-     * Non-blocking Toast Notification
+     * Update Camera Header & Thumbnail Badges
      */
-    function showToast(message, type = 'info') {
-      const container = document.getElementById('toastContainer');
-      const toast = document.createElement('div');
-      const colors = {
-        info: 'bg-slate-900 text-white border-slate-700',
-        success: 'bg-emerald-600 text-white border-emerald-500',
-        warning: 'bg-amber-600 text-white border-amber-500',
-        error: 'bg-red-600 text-white border-red-500'
-      };
-      toast.className = `px-4 py-2.5 rounded-2xl border shadow-xl text-xs sm:text-sm font-semibold text-center transition-all duration-300 transform translate-y-0 ${colors[type] || colors.info}`;
-      toast.textContent = message;
-      container.appendChild(toast);
-      setTimeout(() => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateY(-8px)';
-        setTimeout(() => toast.remove(), 300);
-      }, 2800);
+    function updateCameraUI() {
+      const statusText = document.getElementById('cameraStatusText');
+      const statusDot = document.getElementById('cameraStatusDot');
+      const hintText = document.getElementById('cameraHintText');
+      const submitBtn = document.getElementById('btnSubmitScans');
+      const submitLabel = document.getElementById('submitBtnLabel');
+      const thumbWrap = document.getElementById('lastThumbWrapper');
+      const thumbImg = document.getElementById('lastThumbImg');
+      const thumbSpinner = document.getElementById('lastThumbSpinner');
+      const thumbBadge = document.getElementById('lastThumbBadge');
+
+      if (state.rescanIndex !== null) {
+        statusText.textContent = `Rescanning Page ${state.rescanIndex + 1}`;
+        statusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping';
+        hintText.textContent = `Tap shutter once to replace Page ${state.rescanIndex + 1}`;
+      } else {
+        statusText.textContent = `${state.pages.length} ${state.pages.length === 1 ? 'Page' : 'Pages'}`;
+        statusDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400';
+        hintText.textContent = 'Live continuous scan • Tap shutter for next page';
+      }
+
+      if (state.pages.length > 0) {
+        submitBtn.disabled = false;
+        submitBtn.classList.remove('opacity-40', 'pointer-events-none');
+        submitLabel.textContent = `Submit (${state.pages.length})`;
+
+        const latestPage = state.rescanIndex !== null
+          ? state.pages[state.rescanIndex]
+          : state.pages[state.pages.length - 1];
+
+        if (latestPage) {
+          thumbWrap.classList.remove('hidden');
+          thumbImg.src = latestPage.mode === 'bw' ? latestPage.bwDataUrl : latestPage.colorDataUrl;
+          thumbBadge.textContent = state.rescanIndex !== null ? (state.rescanIndex + 1) : state.pages.length;
+          if (latestPage.processing) {
+            thumbSpinner.classList.remove('hidden');
+          } else {
+            thumbSpinner.classList.add('hidden');
+          }
+        }
+      } else {
+        submitBtn.disabled = true;
+        submitBtn.classList.add('opacity-40', 'pointer-events-none');
+        submitLabel.textContent = 'Submit';
+        thumbWrap.classList.add('hidden');
+      }
     }
 
     /**
-     * OpenCV Initialization Callback
+     * Trigger Visual Shutter Flash, Subtle Audio Click & Haptic Feedback
      */
-    window.onOpenCvReady = function () {
-      if (typeof cv !== 'undefined') {
-        cv['onRuntimeInitialized'] = () => {
-          state.cvReady = true;
-          const badge = document.getElementById('cvBadge');
-          badge.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
-          badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500"></span><span>AI Auto-Crop Ready</span>`;
-        };
+    function triggerShutterFeedback() {
+      shutterFlash.classList.remove('animate-flash');
+      void shutterFlash.offsetWidth; // trigger reflow
+      shutterFlash.classList.add('animate-flash');
+
+      // Subtle tactile vibration on mobile
+      if (navigator.vibrate) {
+        navigator.vibrate(25);
       }
-    };
+
+      // Crisp synthesized camera shutter click via Web Audio API (no external sound files)
+      try {
+        if (!state.audioCtx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) state.audioCtx = new AudioContext();
+        }
+        if (state.audioCtx) {
+          if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
+          const osc = state.audioCtx.createOscillator();
+          const gain = state.audioCtx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(950, state.audioCtx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(180, state.audioCtx.currentTime + 0.045);
+          gain.gain.setValueAtTime(0.18, state.audioCtx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, state.audioCtx.currentTime + 0.045);
+          osc.connect(gain);
+          gain.connect(state.audioCtx.destination);
+          osc.start();
+          osc.stop(state.audioCtx.currentTime + 0.05);
+        }
+      } catch (e) {
+        // Ignore audio errors if blocked by browser autoplay policy
+      }
+    }
 
     /**
-     * View Switching Helper
+     * Capture Current Video Frame Instantly (Non-blocking, Continuous Live Viewfinder)
      */
-    function switchView(target) {
-      viewHome.classList.add('hidden');
-      viewCamera.classList.add('hidden');
-      viewReview.classList.add('hidden');
+    function captureFrame() {
+      if (!cameraVideo.videoWidth || !cameraVideo.videoHeight) return;
 
-      if (target === 'home') {
-        stopCameraStream();
-        viewHome.classList.remove('hidden');
-        updateHomeResumeButton();
-      } else if (target === 'camera') {
-        viewCamera.classList.remove('hidden');
-      } else if (target === 'review') {
-        stopCameraStream();
-        viewReview.classList.remove('hidden');
-        renderReviewGrid();
+      triggerShutterFeedback();
+
+      // Downscale slightly if > 1800px for ultra-fast background processing & compact PDF
+      const maxDim = 1800;
+      let w = cameraVideo.videoWidth;
+      let h = cameraVideo.videoHeight;
+      if (w > maxDim || h > maxDim) {
+        const scale = maxDim / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+
+      captureCanvas.width = w;
+      captureCanvas.height = h;
+      const ctx = captureCanvas.getContext('2d');
+      ctx.drawImage(cameraVideo, 0, 0, w, h);
+
+      const rawDataUrl = captureCanvas.toDataURL('image/jpeg', 0.88);
+      const pageId = 'pg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+
+      const newPageObj = {
+        id: pageId,
+        rawDataUrl: rawDataUrl,
+        colorDataUrl: rawDataUrl,
+        bwDataUrl: rawDataUrl,
+        mode: 'color',
+        rotation: 0,
+        processing: true,
+        cropped: false
+      };
+
+      // Check if we are replacing a specific page in-place (e.g., Rescan Page 4)
+      if (state.rescanIndex !== null && state.pages[state.rescanIndex]) {
+        const targetIdx = state.rescanIndex;
+        state.pages[targetIdx] = newPageObj;
+        enqueueBackgroundProcessing(pageId);
+        showToast(`Page ${targetIdx + 1} replaced! Auto-straightening...`, 'success');
+        state.rescanIndex = null;
+        // Return directly to review screen after in-place rescan
+        switchView('review');
+      } else {
+        // Rapid batch capture mode: append, toast, and keep live camera open!
+        state.pages.push(newPageObj);
+        updateCameraUI();
+        enqueueBackgroundProcessing(pageId);
+        showToast(`Page ${state.pages.length} captured! Ready for next page`, 'success');
       }
     }
 
